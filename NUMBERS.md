@@ -11,7 +11,7 @@ not in this file, it has not been measured and must not appear anywhere else.
 | Name | Hardware | OS | Compiler |
 |---|---|---|---|
 | mac | Apple M4, 10 cores, 128-byte cache lines, 16 KB pages | macOS 26.5 | Apple Clang 21.0.0 |
-| linux | bare-metal x86-64 (details recorded when first used) | — | — |
+| linux | Intel Xeon Gold 6148 @ 2.40 GHz, 2 x 20 cores, no SMT; one whole node of PARAM Shakti (IIT Kharagpur), exclusive | CentOS 7.6, kernel 3.10.0-957 | GCC 13.4.0 (conda-forge), libstdc++ |
 
 Release flags: `-O2 -g -DNDEBUG`. Sanitizers off. Internal DCHECKs off in
 release; the safety checker is **on** in every measurement below, because
@@ -92,16 +92,82 @@ The same seeds must produce the same trace everywhere. Measured 2026-09-19:
 |---|---|---|---|
 | macOS 26.5, arm64 | Apple Clang 21.0.0 | libc++ | 29 fingerprints (the range is half-open) |
 | Ubuntu 24.04, aarch64 (container) | GCC 13.3.0 | libstdc++ | identical to the above |
+| CentOS 7.6, x86-64 (linux, 2026-12-29) | GCC 13.4.0 | libstdc++ | identical to the above |
 
-Both are arm64, so this shows independence from the OS, compiler and
-standard library. A cross-architecture comparison (arm64 vs x86-64) runs in
-CI and can be done by hand by comparing the fingerprints `bench/reproduce.sh`
-prints on two machines.
+The x86-64 row is a different architecture, compiler and standard library
+from the mac row at once, and all 29 fingerprints match line for line. The
+rest of `bench/reproduce.sh` agrees too: `sim_bench` gives the same trace
+fingerprint `7dcb3c30127ee56a` over the same 107,415,060 events, the planted
+bugs are caught at the same seeds (194, 1, 2, 1, 1,561, 1) with the same
+messages, and the 2,999-seed campaign commits the same 23,218,658 entries
+with 0 failures.
 
-All 123 tests also pass under GCC 13 on Ubuntu 24.04.
+All tests pass under GCC 13 on Ubuntu 24.04 and on the linux machine
+(release 123, asan 124, tsan 124, mutants 125).
+
+On the linux machine the simulator runs at 6.6 simulated cluster-hours per
+wall-clock minute (185,337 faults/s), against 13.6 on the mac. Same work,
+same fingerprint; the M4 core is simply faster at this.
 
 ## Real cluster
 
-Not measured yet. Commit latency (p50/p99/p99.9 under fixed-rate load) and
-failover time need the Linux box; `bench/reproduce.sh` skips that section
-until `RAFTDST_CLUSTER_HOSTS` is set.
+linux, release, measured 2026-12-29 and 2026-12-30. **Three `raftd`
+processes on one host over loopback**, pinned to cores 2, 3 and 4. This is a
+single-host measurement, not a network one.
+
+    RAFTDST_CLUSTER_HOSTS=local bench/cluster/run_all.sh
+
+Offered load 2,000 writes/s for 60 s after a 10 s warmup, 32 connections,
+32-byte values. Latency is from when each write was due, so queueing counts.
+
+### WAL on tmpfs: the consensus path without storage
+
+The compute nodes boot diskless: `/` and `/tmp` are tmpfs and the local SSD
+is not mounted. A WAL there makes `fdatasync` nearly free, so these rows
+measure the replication round trip and the poll loop, not a disk.
+
+| Node | committed | lost | p50 | p99 | p99.9 | max |
+|---|---|---|---|---|---|---|
+| cn204 | 120,000 | 0 | 122 us | 127 us | 132 us | 4,803 us |
+| cn323 | 120,000 | 0 | 202 us | 217 us | 224 us | 6,395 us |
+
+Two nodes of the same model, same binary, differ by about 1.65x. Both are
+listed because there is no reason to prefer either.
+
+Failover, 20 leader kills under 500 writes/s (`bench/cluster/failover.sh`),
+longest gap the client saw between commits: **median 200 ms**, 168 ms to
+286 ms. That sits inside the 150-300 ms election timeout, which is what
+it should be.
+
+### WAL on Lustre: a real durable write, and what it does to elections
+
+The same three processes with the WAL on the cluster's Lustre filesystem
+(over InfiniBand), so every `fdatasync` is a durable write to a network
+filesystem. The 2,000/s row is `run_all.sh` with `RAFTDST_DATA` on Lustre; the
+lower rates are `load_gen` against the same three processes, one minute each:
+
+    build/release/bench/cluster/load_gen --peers 127.0.0.1:7401,127.0.0.1:7402,127.0.0.1:7403 \
+      --rate R --seconds 60 --warmup 10 --conns 32
+
+| offered | achieved | committed | not_leader | lost | p50 | p99 | p99.9 |
+|---|---|---|---|---|---|---|---|
+| 100/s | 85/s | 5,121 | 791 | 110 | 1.24 ms | 733 ms | 952 ms |
+| 250/s | 228/s | 13,667 | 1,258 | 222 | 1.23 ms | 2.33 s | 2.53 s |
+| 500/s | 479/s | 28,739 | 1,101 | 181 | 1.22 ms | 1.09 s | 1.46 s |
+| 1,000/s | | | | | saturated | | |
+| 2,000/s | | | | | saturated | | |
+
+Failover with the Lustre WAL: median 694 ms, worst 9.4 s.
+
+The median is one Lustre sync per batch. The tail is not queueing: even at
+100/s one write in fifty is lost to a leader change. The sync runs on the
+node's only poll loop, so a sync that stalls past the 150 ms minimum election
+timeout also stops heartbeats, and the followers start an election against a
+leader that is alive. "Lost" means the client was told its write was lost in
+a leader change. No acknowledged write disappeared, and safety is the
+checker's job in the simulator, where it passed.
+
+Two items on the left-out list in DESIGN.md are exactly what this shows a
+need for: a separate fsync thread, so heartbeats keep flowing while the WAL
+syncs, and pre-vote with CheckQuorum, so a slow but alive leader stops
+causing term bumps.
