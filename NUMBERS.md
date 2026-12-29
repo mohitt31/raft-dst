@@ -139,6 +139,47 @@ longest gap the client saw between commits: **median 200 ms**, 168 ms to
 286 ms. That sits inside the 150-300 ms election timeout, which is what
 it should be.
 
+### Three machines over the network
+
+linux, measured 2026-12-30. Three `raftd` on three separate nodes, the client
+on a fourth, over each of the two networks the nodes share. WAL on each node's
+tmpfs, as in the table above, so this adds the network and nothing else.
+
+    sbatch -N 4 --ntasks-per-node=1 --exclusive -t 00:45:00 bench/cluster/slurm_three_nodes.sh
+
+These runs were on the cluster's `shared` partition (8 cores per node), so other
+users' jobs could share the nodes. Two separate runs, whose p50 and p99
+differ by at most 6 us:
+
+| network | offered | committed | lost | p50 | p99 | p99.9 |
+|---|---|---|---|---|---|---|
+| Ethernet, 1 GbE | 2,000/s | 120,000 | 0 | 221-222 us | 233-237 us | 819 us, 2,512 us |
+| Ethernet, 1 GbE | 5,000/s | 300,001 | 0 | 218-220 us | 240-242 us | 311-313 us |
+| InfiniBand (IPoIB) | 2,000/s | 120,000 | 0 | 140-141 us | 154-155 us | 166-171 us |
+| InfiniBand (IPoIB) | 5,000/s | 300,000 | 0 | 138-140 us | 151-157 us | 167 us, 606 us |
+
+p50 and p99 repeat. p99.9 does not (819 against 2,512 us on the same row), which
+is what sharing a node with strangers looks like, so it is listed but not
+claimed. 5,000/s costs nothing over 2,000/s on either network: neither run is
+near saturation. InfiniBand takes about 80 us (37%) off every commit, which is
+two network round trips (client to leader, leader to a follower) getting
+cheaper.
+
+Failover across machines, 20 leader kills per network under 500 writes/s:
+
+| network | median | min | max |
+|---|---|---|---|
+| Ethernet | 223 ms | 164 ms | 322 ms |
+| InfiniBand | 233 ms | 163 ms | 322 ms |
+
+Both sit inside the 150-300 ms election timeout plus a round trip. Over a real
+network the failover gap is set by the timeout, not by the network.
+
+A first version of the script killed the leader one second after starting the
+load. Starting a Slurm step takes 1.4 s here, so the kill landed before the
+load began, and the "gap" came out at 8 ms. The script now starts the load first
+and kills 4 s later. The 8 ms runs are discarded.
+
 ### WAL on Lustre: a real durable write, and what it does to elections
 
 The same three processes with the WAL on the cluster's Lustre filesystem
