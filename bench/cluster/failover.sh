@@ -13,9 +13,14 @@ IFS=',' read -ra ADDRS <<< "$PEERS"
 
 leader_port() {
   # The leader is the node that answers a get without a NotLeader hint.
+  # The probe key is never written, so the leader's answer is "(not found)",
+  # which raft_client reports with exit status 1. Testing the exit status
+  # alone therefore never found a leader on any machine; a follower prints
+  # nothing on stdout, so the output tells the two apart.
   for a in "${ADDRS[@]}"; do
     port=${a##*:}
-    if build/release/tools/raft_client --port "$port" get __probe__ >/dev/null 2>&1; then
+    out=$(build/release/tools/raft_client --port "$port" get __probe__ 2>/dev/null) && rc=0 || rc=$?
+    if [[ $rc -eq 0 || "$out" == "(not found)" ]]; then
       echo "$port"; return 0
     fi
   done
