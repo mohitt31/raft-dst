@@ -124,15 +124,14 @@ int main(int argc, char** argv) {
         const uint64_t i = next_request.fetch_add(1, std::memory_order_relaxed);
         if (i >= total_requests) return;
         // When this request was due, independent of how busy we were.
-        const auto due = start + std::chrono::duration_cast<Clock::duration>(
-                                     std::chrono::duration<double>(
-                                         static_cast<double>(i) / opt.rate));
+        const auto due =
+            start + std::chrono::duration_cast<Clock::duration>(
+                        std::chrono::duration<double>(static_cast<double>(i) / opt.rate));
         std::this_thread::sleep_until(due);
 
         if (!client) {
           std::string error;
-          client = real::Client::connect(opt.peers[target].first, opt.peers[target].second,
-                                         &error);
+          client = real::Client::connect(opt.peers[target].first, opt.peers[target].second, &error);
           if (!client) {
             errors.fetch_add(1, std::memory_order_relaxed);
             target = (target + 1) % opt.peers.size();
@@ -200,14 +199,12 @@ int main(int argc, char** argv) {
   std::printf("measured_seconds %.1f connections %d value_bytes %d\n", opt.seconds, opt.conns,
               opt.value_bytes);
   std::printf("requests_after_warmup %llu\n", static_cast<unsigned long long>(after_warmup));
-  std::printf("committed %llu not_leader %llu lost %llu errors %llu\n",
-              static_cast<unsigned long long>(ok),
-              static_cast<unsigned long long>(not_leader.load()),
-              static_cast<unsigned long long>(lost.load()),
-              static_cast<unsigned long long>(errors.load()));
-  const double span_s = success_times.size() >= 2
-                            ? success_times.back() - success_times.front()
-                            : opt.seconds;
+  std::printf(
+      "committed %llu not_leader %llu lost %llu errors %llu\n", static_cast<unsigned long long>(ok),
+      static_cast<unsigned long long>(not_leader.load()),
+      static_cast<unsigned long long>(lost.load()), static_cast<unsigned long long>(errors.load()));
+  const double span_s =
+      success_times.size() >= 2 ? success_times.back() - success_times.front() : opt.seconds;
   std::printf("achieved_rate_per_s %.0f (over %.1f s of successes)\n",
               span_s > 0 ? static_cast<double>(ok) / span_s : 0.0, span_s);
   std::printf("commit_latency_us p50 %.0f p99 %.0f p99.9 %.0f max %.0f\n",
@@ -219,9 +216,10 @@ int main(int argc, char** argv) {
   // Latency far above service time means the offered rate exceeded what the
   // cluster could commit: the run measured a queue, not the cluster.
   if (percentile(latencies, 0.50) > 2 * percentile(service, 0.50) + 1000) {
-    std::printf("SATURATED: latency is dominated by queueing, so the offered rate of %.0f/s is "
-                "above what this cluster commits; lower --rate before quoting these latencies\n",
-                opt.rate);
+    std::printf(
+        "SATURATED: latency is dominated by queueing, so the offered rate of %.0f/s is "
+        "above what this cluster commits; lower --rate before quoting these latencies\n",
+        opt.rate);
   }
   return ok > 0 ? 0 : 1;
 }
